@@ -69,7 +69,7 @@ test("Files keeps remote POSIX directory listings on sh", async () => {
 });
 
 test("Files lists literal folder names, not shell expressions", async () => {
-  const root = await mkdtemp(join(process.platform === "linux" ? "/var/tmp" : tmpdir(), "herdr-files-"));
+  const root = await mkdtemp(join(tmpdir(), "herdr-files-"));
   try {
     for (const name of ["Test Folder (ACME)", "O'Brien $folder; (ACME)", "O’Brien ‘quoted’ ‚low‛"]) {
       const folder = join(root, name);

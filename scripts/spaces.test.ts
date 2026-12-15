@@ -1,3 +1,4 @@
+import { jjSource } from "./jj-harness";
 import { test, expect, spyOn } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { mkdtempSync, mkdirSync, realpathSync, rmSync } from "node:fs";
@@ -26,7 +27,7 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
     if (method === "child" && typeof args[0] === "string") labels.push(args[0]);
     return element;
   } });
-  const Spaces = new Function("View", "hc", "localStorage", "spaces", "panes", "run", "v_flex", "h_flex", "div", "svg", "shared", "machines", "exec", "window", "watchFolder", "ScrollHandle", "theme", "layout", "setShared", `${source}; return Spaces;`)(
+  const Spaces = new Function("View", "hc", "localStorage", "spaces", "panes", "run", "v_flex", "h_flex", "div", "svg", "shared", "machines", "exec", "window", "watchFolder", "ScrollHandle", "theme", "layout", "setShared", "readTextFile", `${jjSource}\n${source}; return Spaces;`)(
     class {},
     async (args: string[]) => {
       calls.push(args);
@@ -41,7 +42,7 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
       moves.push(args);
     },
     ...Array(4).fill(() => element), () => null, () => availability, execGit, () => ({ active: true }), watch,
-    ScrollHandle, theme, () => env.layout, () => {},
+    ScrollHandle, theme, () => env.layout, () => {}, async () => null,
   );
   const view = new Spaces();
   view.reconnecting = {};
@@ -51,99 +52,34 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
   return { view, calls, tasks, cx, storage, moves, handlers, snapshot, availability, env, tracked, labels };
 }
 
-test("git grouping reads refs for normal, detached, unborn and bare worktrees", async () => {
-  // Git answers with real paths, and the temp folder is behind a link on macOS (/var -> /private/var).
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "herdr-spaces-")));
-  const git = (cwd: string, ...args: string[]) => {
-    const result = Bun.spawnSync(["git", ...args], { cwd, env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.com", GIT_COMMITTER_NAME: "Test", GIT_COMMITTER_EMAIL: "test@example.com" } });
-    if (result.exitCode) throw new Error(result.stderr.toString());
-    return result.stdout.toString().trim();
-  };
-  const execGit = async (_command: string, args: string[], { cwd }: { cwd: string }) => {
-    const result = Bun.spawnSync(["git", ...args], { cwd });
-    return { code: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
-  };
-  const h = harness([], new Map(), [], execGit);
-  Object.assign(h.view, { git: {}, checked: {}, unsure: new Set() });
+test("jj grouping uses shared repository identity and metadata reads never snapshot", async () => {
+  const calls: string[][] = [];
+  const h = harness([], new Map(), [], async (_cmd, args, {cwd}) => {
+    calls.push(args);
+    if (args.includes("--version")) return {code:0, stdout:"jj 0.47.1",stderr:""};
+    if (args.includes("root")) return {code:0,stdout:"/repo\n",stderr:""};
+    return {code:0,stdout:'"changeid"\t["topic"]\tfalse',stderr:""};
+  });
+  Object.assign(h.view, {git:{},checked:{},unsure:new Set()});
   h.view.watch = () => {};
-  const check = async (folder: string) => {
-    const key = JSON.stringify([null, folder]);
-    await h.view.check(key, h.cx);
-    return h.view.git[key];
-  };
-  try {
-    const repo = join(root, "repo");
-    mkdirSync(repo);
-    git(repo, "init", "-b", "main");
-    expect(await check(repo)).toMatchObject({ branch: "main", ahead: 0, behind: 0, linked: false });
-    git(repo, "commit", "--allow-empty", "-m", "base");
-    git(repo, "branch", "upstream");
-    git(repo, "branch", "--set-upstream-to=upstream");
-    git(repo, "commit", "--allow-empty", "-m", "ahead");
-    git(repo, "checkout", "upstream");
-    git(repo, "commit", "--allow-empty", "-m", "behind");
-    git(repo, "checkout", "main");
-    git(repo, "tag", "main");
-    expect(await check(repo)).toMatchObject({ name: "repo", branch: "main", ahead: 1, behind: 1, linked: false });
-    const tree = join(root, "tree");
-    git(repo, "worktree", "add", "-b", "topic", tree);
-    expect(await check(tree)).toMatchObject({ branch: "topic", ahead: 0, behind: 0, linked: true, repo: JSON.stringify([null, join(repo, ".git")]) });
-    git(tree, "checkout", "--detach");
-    expect(await check(tree)).toMatchObject({ branch: "(detached)", ahead: 0, behind: 0 });
-    expect(await check(root)).toBeNull();
-    expect(h.view.unsure.has(JSON.stringify([null, root]))).toBe(false);
-    const bare = join(root, "bare.git"), bareTree = join(root, "bare-tree");
-    git(root, "clone", "--bare", repo, bare);
-    expect(await check(bare)).toBeNull();
-    git(bare, "worktree", "add", "-b", "bare-topic", bareTree);
-    expect(await check(bareTree)).toMatchObject({ name: "bare", branch: "bare-topic", linked: true, repo: JSON.stringify([null, bare]) });
-    // A bare repo hidden beside its worktrees (<project>/.bare) is named after its project.
-    const project = join(root, "project"), hidden = join(project, ".bare"), projectTree = join(project, "topic");
-    git(root, "clone", "--bare", repo, hidden);
-    git(hidden, "worktree", "add", "-b", "project-topic", projectTree);
-    expect(await check(projectTree)).toMatchObject({ name: "project", branch: "project-topic", linked: true, repo: JSON.stringify([null, hidden]) });
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  const key = JSON.stringify([null,"/repo"]);
+  await h.view.check(key,h.cx);
+  expect(h.view.git[key]).toMatchObject({name:"repo",branch:"changeid · topic",linked:false});
+  expect(calls.filter(args => !args.includes("--version")).every(args => args.includes("--ignore-working-copy") && args.includes("--at-op=@"))).toBe(true);
 });
 
-test.each(["--show-toplevel", "--git-common-dir"])("a failed %s keeps worktrees nested until git can answer again", async (failedRead) => {
-  let failure: string | null = null;
-  const snapshot = [{ id: "main", name: "main", folder: "/repo" }, { id: "tree", name: "tree", folder: "/tree" }];
-  const h = harness([], new Map(), snapshot, async (_command: string, args: string[], { cwd }: { cwd: string }) => {
-    if (cwd === "/repo" && args.includes(failedRead) && failure) return { code: 128, stdout: "", stderr: failure };
-    const stdout = args.includes("--show-toplevel") ? cwd + "\n"
-      : args.includes("--git-common-dir") ? "/repo/.git\n"
-      : args[0] === "symbolic-ref" ? "refs/heads/main\n" : "0 0\n";
-    return { code: 0, stdout, stderr: "" };
+test("transient jj errors retain cached repository state; a non-repository clears it", async () => {
+  let fail = false, absent = false;
+  const h = harness([],new Map(),[],async (_cmd,args) => {
+    if (args.includes("--version")) return {code:0,stdout:"jj 0.47.1",stderr:""};
+    if (fail) return {code:1,stdout:"",stderr:absent ? "There is no jj repo" : "machine unavailable"};
+    return {code:0,stdout:args.includes("root") ? "/repo\n" : '\"changeid\"\t[]\tfalse',stderr:""};
   });
-  h.view.init({}, h.cx);
-  h.view.watch = () => {};
-  const main = JSON.stringify([null, "/repo"]);
-  const tree = JSON.stringify([null, "/tree"]);
-  await h.view.check(main, h.cx);
-  await h.view.check(tree, h.cx);
-  const nesting = () => h.view.ordered().map((r: any) => [r.w.id, r.tree]);
-  expect(nesting()).toEqual([["main", null], ["tree", "└─"]]);
-  const cached = h.view.git[main];
-
-  failure = "fatal: unable to create thread: Too many open files";
-  await h.view.check(main, h.cx);
-  expect(nesting()).toEqual([["main", null], ["tree", "└─"]]);
-  expect(h.view.git[main]).toBe(cached);
-  expect(h.view.unsure.has(main)).toBe(true);
-  expect(h.view.due(Date.now() + 60001, snapshot, []).has(main)).toBe(true);
-
-  failure = null;
-  await h.view.check(main, h.cx);
-  expect(h.view.unsure.has(main)).toBe(false);
-  expect(nesting()).toEqual([["main", null], ["tree", "└─"]]);
-
-  failure = "fatal: not a git repository (or any of the parent directories): .git";
-  await h.view.check(main, h.cx);
-  expect(h.view.git[main]).toBeNull();
-  expect(h.view.unsure.has(main)).toBe(false);
-  expect(nesting()).toEqual([["main", null], ["tree", null]]);
+  Object.assign(h.view,{git:{},checked:{},unsure:new Set()}); h.view.watch=()=>{};
+  const key=JSON.stringify([null,"/repo"]);
+  await h.view.check(key,h.cx); const cached=h.view.git[key];
+  fail=true; await h.view.check(key,h.cx); expect(h.view.git[key]).toBe(cached);
+  absent=true; await h.view.check(key,h.cx); expect(h.view.git[key]).toBeNull();
 });
 
 test("closing spaces forgets old git state but keeps a shown worktree", () => {
@@ -455,12 +391,12 @@ test("no reconciliation without a rendered sidebar", () => {
 
 test("git checks run a few spaces at a time, not every space at once", async () => {
   let running = 0, most = 0;
-  const execGit = async () => {
+  const execGit = async (_cmd: string, args: string[]) => {
     running++;
     most = Math.max(most, running);
     await new Promise((resolve) => setTimeout(resolve, 1));
     running--;
-    return { code: 0, stdout: "/repo\n", stderr: "" };
+    return { code: 0, stdout: args.includes("--version") ? "jj 0.47.1" : args.includes("root") ? "/repo\n" : '"changeid"\t[]\tfalse', stderr: "" };
   };
   const h = harness([], new Map(), [], execGit);
   Object.assign(h.view, { git: {}, checked: {}, unsure: new Set(), pending: new Set(), watching: new Map() });
@@ -580,7 +516,7 @@ test("space avatars keep complete emoji sequences", () => {
   for (const [name, avatar] of cases) expect(spaceAvatar(name)).toBe(avatar);
 });
 
-test("space rows keep the full label and omit matching git details after an emoji", () => {
+test("space rows retain the jj revision label after an emoji", () => {
   const h = harness();
   const t = new Proxy({}, { get: () => "#000000" });
   const g = { name: "herdr-app", branch: "topic", ahead: 2, behind: 0 };
@@ -589,7 +525,7 @@ test("space rows keep the full label and omit matching git details after an emoj
     h.view.row({ w: { id: "s1", name }, i: 0, g, tree }, t);
     return h.labels;
   };
-  expect(rowLabels("🐼 Herdr-App")).toEqual(["🐼", "🐼 Herdr-App", "topic", "↑2"]);
-  expect(rowLabels("✌🏻 topic")).toEqual(["✌🏻", "✌🏻 topic", "herdr-app", "↑2"]);
-  expect(rowLabels("🐼 topic", "└─")).toEqual(["🐼 topic", "↑2"]);
+  expect(rowLabels("🐼 Herdr-App")).toEqual(["🐼", "🐼 Herdr-App", "topic"]);
+  expect(rowLabels("✌🏻 topic")).toEqual(["✌🏻", "✌🏻 topic", "herdr-app · topic"]);
+  expect(rowLabels("🐼 topic", "└─")).toEqual(["🐼 topic", "topic"]);
 });

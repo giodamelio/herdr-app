@@ -143,7 +143,7 @@ export interface SpaceInfo {
   folder: string;
   /** The machine it lives on (`hc machine ls`), null for this one. */
   machine: string | null;
-  /** The git branch of the terminal it shows first, if any. */
+  /** The Jujutsu revision label of the terminal it shows first, if any. The field name is retained for compatibility. */
   branch: string | null;
   /** The shown space. */
   active: boolean;
@@ -232,7 +232,7 @@ export interface PaneInfo {
   title: string;
   /** The name someone gave it (`pane.rename`), or null. */
   name: string | null;
-  /** Its live folder, and the git branch there. */
+  /** Its live folder, and the Jujutsu revision label there (the compatibility field is named branch). */
   cwd: string | null;
   branch: string | null;
   /** Agent status if the program reports one, else null. */

@@ -22,7 +22,11 @@ fn main() {
     let src = manifest
         .join("../../vendor/ghostty")
         .canonicalize()
-        .expect("vendor/ghostty missing: run `git submodule update --init --depth 1`");
+        .expect("vendor/ghostty missing: populate the pinned Ghostty source listed in .gitmodules");
+    assert!(
+        src.join("build.zig").is_file(),
+        "vendor/ghostty is unpopulated: populate the pinned Ghostty source before building (build.zig is missing)"
+    );
     // Windows' canonical form is `\\?\C:\...`, which clang can't resolve includes against.
     let src = PathBuf::from(src.to_string_lossy().trim_start_matches(r"\\?\").to_owned());
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());

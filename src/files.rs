@@ -253,57 +253,45 @@ fn reclaim_idle(all: &mut std::collections::HashMap<PathBuf, Folder>) {
 mod linux {
     use super::*;
 
-    /// Git supplies its own ignore semantics, including global and nested rules.
-    fn ignored_directories(root: &Path) -> HashSet<PathBuf> {
-        let Ok(output) = std::process::Command::new("git").arg("-C").arg(root).args(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]).output() else {
-            return HashSet::new();
-        };
-        if !output.status.success() {
-            return HashSet::new();
-        }
-        output.stdout.split(|b| *b == 0).filter(|p| p.ends_with(b"/")).map(|p| root.join(path_from_bytes(p))).collect()
-    }
-
-    fn path_from_bytes(bytes: &[u8]) -> PathBuf {
-        use std::os::unix::ffi::OsStrExt;
-        PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
-    }
-
     pub(super) fn watch_directories(root: &Path) -> Result<HashSet<PathBuf>, String> {
-        let ignored = ignored_directories(root);
         let mut paths = HashSet::from([root.to_path_buf()]);
-        let mut git_roots = HashSet::new();
-        if let Ok(output) = std::process::Command::new("git").arg("-C").arg(root).args(["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]).output()
+        // Explicit metadata watches (op_heads) are flat. Never descend into the
+        // object database when a caller requests a repository metadata folder.
+        if root.components().any(|c| c.as_os_str() == ".jj" || c.as_os_str() == ".git") {
+            return Ok(paths);
+        }
+        let mut walker = ignore::WalkBuilder::new(root);
+        walker.hidden(false).ignore(false).require_git(false).follow_links(false)
+            .filter_entry(|entry| entry.file_name() != ".jj" && entry.file_name() != ".git");
+        for entry in walker.build().filter_map(Result::ok) {
+            if entry.file_type().is_some_and(|t| t.is_dir()) {
+                paths.insert(entry.into_path());
+                if paths.len() > MAX_DIRECTORIES {
+                    return Err(format!("{} exceeds {MAX_DIRECTORIES} watch directories; live folder updates unavailable, use periodic refresh", root.display()));
+                }
+            }
+        }
+        // Ignore rules must not hide tracked files. Read jj's existing snapshot
+        // without modifying it, and add all their parent directories separately.
+        let workspace = crate::spawn::command("jj").current_dir(root)
+            .args(["--ignore-working-copy", "--at-op=@", "--no-pager", "--color=never", "workspace", "root"])
+            .output().ok().filter(|out| out.status.success())
+            .map(|out| PathBuf::from(String::from_utf8_lossy(&out.stdout).trim_end_matches(['\r', '\n']).to_owned()));
+        if let Some(workspace) = workspace
+            && let Ok(output) = crate::spawn::command("jj").current_dir(&workspace)
+                .args(["--ignore-working-copy", "--at-op=@", "--no-pager", "--color=never",
+                    "file", "list", "-T", r#"json(path) ++ "\n""#]).output()
             && output.status.success()
         {
-            for line in output.stdout.split(|b| *b == b'\n').filter(|p| !p.is_empty()) {
-                git_roots.insert(path_from_bytes(line));
-            }
-        }
-        let mut todo = vec![root.to_path_buf()];
-        for dir in &git_roots {
-            if paths.insert(dir.clone()) {
-                todo.push(dir.clone());
-            }
-        }
-        while let Some(dir) = todo.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                if !entry.file_type().is_ok_and(|t| t.is_dir()) || ignored.contains(&entry.path()) {
-                    continue;
-                }
-                // Git's object database can dwarf the working tree. HEAD/index and refs
-                // still invalidate git panels; objects themselves cannot change status.
-                if (git_roots.contains(&dir) || dir.file_name().is_some_and(|n| n == ".git")) && entry.file_name() != "refs" && entry.file_name() != "info" {
-                    continue;
-                }
-                if paths.insert(entry.path()) {
+            for line in output.stdout.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+                let Ok(relative) = serde_json::from_slice::<String>(line) else { continue };
+                let mut directory = workspace.join(relative);
+                while directory.pop() && directory.starts_with(root) {
+                    if !directory.is_dir() { continue; }
+                    paths.insert(directory.clone());
                     if paths.len() > MAX_DIRECTORIES {
-                        return Err(format!("{} exceeds {MAX_DIRECTORIES} watch directories; live folder updates unavailable, use periodic refresh", root.display()));
+                        return Err(format!("{} exceeds {MAX_DIRECTORIES} watch directories; use periodic refresh", root.display()));
                     }
-                    todo.push(entry.path());
                 }
             }
         }
@@ -690,7 +678,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("herdr-watch-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        assert!(std::process::Command::new("git").arg("init").arg("-q").arg(&root).status().unwrap().success());
+        assert!(std::process::Command::new("jj").args(["git", "init", "--no-colocate"]).arg(&root).status().unwrap().success());
         root.canonicalize().unwrap()
     }
 
@@ -720,21 +708,23 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn git_ignored_directories_are_pruned_but_tracked_files_and_refs_stay_watched() {
+    fn jj_ignored_directories_are_pruned_but_tracked_files_stay_watched() {
         let root = test_repo("ignore");
         std::fs::create_dir_all(root.join("target/deep")).unwrap();
         std::fs::create_dir_all(root.join("src/nested")).unwrap();
         std::fs::create_dir_all(root.join("tracked")).unwrap();
         std::fs::write(root.join("tracked/keep"), "tracked").unwrap();
-        assert!(std::process::Command::new("git").arg("-C").arg(&root).args(["add", "tracked/keep"]).status().unwrap().success());
+        assert!(std::process::Command::new("jj").current_dir(&root).args(["file", "list"]).status().unwrap().success());
         std::fs::write(root.join(".gitignore"), "target/\ntracked/\n").unwrap();
         let paths = watch_directories(&root).unwrap();
         assert!(!paths.contains(&root.join("target")));
         assert!(paths.contains(&root.join("src/nested")));
         assert!(paths.contains(&root.join("tracked")));
-        assert!(paths.contains(&root.join(".git/refs/heads")));
+        let nested = watch_directories(&root.join("src")).unwrap();
+        assert!(nested.iter().all(|path| path.is_dir()));
+        assert!(!paths.contains(&root.join(".jj")));
         assert!(!paths.contains(&root.join(".git/objects")));
-        assert!(paths.contains(&root.join(".git/info")));
+        assert!(!paths.contains(&root.join(".jj/repo/store")));
         // Starting directly in an ignored folder still watches what was requested.
         assert!(watch_directories(&root.join("target")).unwrap().contains(&root.join("target/deep")));
         std::fs::remove_dir_all(root).unwrap();
@@ -895,17 +885,13 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn separate_git_metadata_is_watched_without_its_object_tree() {
-        let root = test_repo("separate");
-        let git = root.with_extension("metadata");
-        let _ = std::fs::remove_dir_all(&git);
-        assert!(std::process::Command::new("git").arg("init").arg("-q").arg("--separate-git-dir").arg(&git).arg(&root).status().unwrap().success());
+    fn jj_operation_heads_are_watched_explicitly_without_the_object_tree() {
+        let root = test_repo("metadata");
         let paths = watch_directories(&root).unwrap();
-        assert!(paths.contains(&git));
-        assert!(paths.contains(&git.join("refs/heads")));
-        assert!(!paths.contains(&git.join("objects")));
+        assert!(!paths.contains(&root.join(".jj")));
+        let heads = root.join(".jj/repo/op_heads");
+        assert_eq!(watch_directories(&heads).unwrap(), HashSet::from([heads]));
         std::fs::remove_dir_all(root).unwrap();
-        std::fs::remove_dir_all(git).unwrap();
     }
 
     #[cfg(target_os = "linux")]

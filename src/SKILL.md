@@ -197,12 +197,21 @@ those files or the generated guide. The app rewrites them on start.
   returns the layout as written with saved clicks. Option sets affect
   the window only.
 - Home defaults to `~/.config/herdr-app`; `HERDR_APP_HOME` selects another.
-- `worktrees.directory` in settings.json sets the shipped New worktree destination,
-  e.g. `{"worktrees":{"directory":"~/Developer/worktrees"}}`. Default:
-  `~/.herdr/worktrees`; checkouts use `<directory>/<repo>/<branch>` (slashes in
-  branches become dashes). Use an absolute path or `~` / `~/...`, resolved on the
-  space's machine. Read on dialog open; existing checkouts stay put. No clones
-  needed, and the app does not read the TUI's config.toml.
+- Project repository features use Jujutsu (`jj` 0.47.1+) on the terminal's
+  machine, including WSL and remote machines. Git-only folders remain browsable.
+- `worktrees.directory` is the compatibility setting for new jj workspaces,
+  e.g. `{"worktrees":{"directory":"~/Developer/workspaces"}}`. Default:
+  `~/.herdr/worktrees`; paths are `<directory>/<repo>/<name>`, resolved on the
+  space's machine. Existing workspaces stay put.
+- The space and + menus create and open jj workspaces. New workspace starts
+  a child of a chosen revision (default `@`). Change revision offers `jj new`
+  or `jj edit`. Remove workspace stops its terminals, snapshots and preserves
+  its change, and deletes its files; ignored/untracked files may be lost.
+  The repository-owning workspace cannot be removed.
+- Changes shows `@` against its merged parents. Commit runs `jj commit -m`,
+  describing the change and starting an empty child. Files shares that scan.
+  Sidebars and pane headers show change IDs/bookmarks; API `branch` fields
+  keep their names for compatibility. Stale workspaces have an explicit update action.
 - Mods live in `mods/<name>/` with `main.js` for a view or `link.js` for
   Ctrl/Cmd-clicked terminal links. They are trusted JavaScript with command
   and network access. `mod.json` declares link rules. A personal layout's

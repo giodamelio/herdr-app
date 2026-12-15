@@ -25,9 +25,9 @@ name=${HERDR_APP_SANDBOX:-sandbox}
 root=/var/tmp/herdr-app-$name
 # A worktree can have the same name as its sandbox. In particular, down
 # must never treat that checkout as disposable.
-if [[ -e $root/.git ]]; then root=$root-sandbox; fi
-if [[ -e $root/.git ]]; then
-  echo "sandbox directory is a git checkout: $root" >&2
+if [[ -e $root/.git || -e $root/.jj ]]; then root=$root-sandbox; fi
+if [[ -e $root/.git || -e $root/.jj ]]; then
+  echo "sandbox directory is a repository checkout: $root" >&2
   exit 1
 fi
 bin=${HERDR_APP_BIN:-$here/../target/debug/herdr-app}

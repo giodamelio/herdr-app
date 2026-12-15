@@ -1,3 +1,4 @@
+import { repoOf } from "./jj.js";
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { closeOverlay, exec, hc, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, window } from "herdr";
@@ -77,14 +78,9 @@ export class SidebarMenu {
     cx.spawn(async cx => {
       try {
         const on = space.machine;
-        const [top, common] = await Promise.all([
-          exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel"], { cwd, on }),
-          exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, on }),
-        ]);
-        if (top.code === 0 && common.code === 0) {
-          this.git = common.stdout.replace(/\n$/, "") === `${top.stdout.replace(/\n$/, "")}/.git` ? "main" : "linked";
-          cx.notify();
-        }
+        const repo = await repoOf(cwd, on);
+        this.git = repo ? repo.linked ? "linked" : "main" : null;
+        cx.notify();
       } catch {}
     });
   }
@@ -129,13 +125,13 @@ export class SidebarMenu {
     const worktree = (label, action) => ({ label, icon: "git-branch", action: () => {
       closeOverlay(props().overlay);
       openOverlay({ mod: "worktree", kind: "dialog",
-        ...(action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }),
+        ...(action === "open" ? { width: 560, height: 480 } : { width: 500, height: 420 }),
         props: { space: id, action } });
     } });
     return [
       command("Rename", "square-pen", "space.rename"),
-      ...(this.git ? [worktree("New worktree", "new"), worktree("Open worktree", "open")] : []),
-      ...(this.git === "linked" ? [worktree("Remove worktree", "remove")] : []),
+      ...(this.git ? [worktree("New workspace", "new"), worktree("Open workspace", "open"), worktree("Change revision", "revision")] : []),
+      ...(this.git === "linked" ? [worktree("Remove workspace", "remove")] : []),
       { label: "Color", icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
       { ...command("Close", "x", "space.close"), separated: true },
     ];

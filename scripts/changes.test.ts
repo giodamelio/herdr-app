@@ -1,3 +1,4 @@
+import { jjSource } from "./jj-harness";
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 
@@ -17,8 +18,8 @@ const held = () => { let release!: () => void; const wait = new Promise<void>(re
 const never = new Promise<void>(() => {});
 type Answer<T> = T & { wait?: Promise<void>; fail?: boolean };
 
-// The panel on a machine with git repos /repo-a and /repo-b; any other folder is not a repo.
-// Each git status in a repo, and each read of a file, takes the next answer queued for it, after its
+// The panel on a machine with jj repos /repo-a and /repo-b; any other folder is not a repo.
+// Each jj snapshot in a repo, and each read of a file, takes the next answer queued for it, after its
 // wait; without one, a repo has one untracked file (a.txt, b.txt) and a file reads "text".
 async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {}, reads: Record<string, Answer<{ text: string }>[]> = {}, both = false, startDelay = 50) {
   const at = { cwd: "/repo-a", active: true };
@@ -28,26 +29,35 @@ async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {
   const sleepers: { at: number, wake: () => void }[] = [];
   const watches = new Set<(paths: string[]) => void>();
   const define = (source: string) => new Function("View", "InputState", "spaces", "panes", "focused", "exec", "readTextFile", "watchFolder", "window", "globalThis", "Date",
-    source.replace(/^import .*;\n/gm, "").replace("export default class", "return class"))(
+    (jjSource + "\n" + source.replace(/^import .*;\n/gm, "")).replace("export default class", "return class"))(
     class {},
     { new: () => ({ on() {}, value: () => "", set_value() {} }) },
     () => [{ active: true, folder: at.cwd, machine: null }], () => [], () => null,
     async (command: string, args: string[], { cwd }: { cwd: string }) => {
       if (command === "sh") return { code: 0, stdout: [...directoryEntries].map(entry => `f\0${entry}\0`).join(""), stderr: "" };
       const repo = /^\/repo-[ab]/.exec(cwd)?.[0];
-      if (!repo) return { code: 128, stdout: "", stderr: "not a git repository" };
-      if (args.includes("--show-toplevel")) return { code: 0, stdout: `${repo}\n`, stderr: "" };
-      if (args.includes("status")) {
+      if (!repo) return { code: 128, stdout: "", stderr: "There is no jj repo" };
+      if (args.includes("--version")) return { code: 0, stdout: "jj 0.47.1", stderr: "" };
+      if (args.includes("root")) return { code: 0, stdout: `${repo}\n`, stderr: "" };
+      if (args.includes("log") && args.at(-1) === "commit_id") return { code: 0, stdout: "commit-" + repo, stderr: "" };
+      if (args.includes("log")) {
         asked.push(repo);
         const answer = statuses[repo]?.shift() ?? { files: [`${repo.slice(-1)}.txt`] };
         await answer.wait;
-        if (answer.fail) return { code: 128, stdout: "", stderr: "fatal: bad object HEAD" };
-        return { code: 0, stdout: answer.files.map(f => `?? ${f}\0`).join(""), stderr: "" };
+        if (answer.fail) return { code: 128, stdout: "", stderr: "cannot load working-copy commit" };
+        return { code: 0, stdout: JSON.stringify("commit-" + repo) + "\t" + JSON.stringify("change") + "\t" + JSON.stringify("") + "\n" + answer.files.map(f => `${JSON.stringify(f)}\tA\t1\t0\n`).join(""), stderr: "" };
       }
-      if (args.includes("HEAD")) return { code: 128, stdout: "", stderr: "no HEAD" };
+      if (args.includes("diff")) {
+        const literal = args.at(-1)!.slice("root-file:".length);
+        const path = JSON.parse(literal);
+        const answer = reads[`${repo}/${path}`]?.shift() ?? { text: "text\n" };
+        await answer.wait;
+        return { code: 0, stdout: "@@ -0,0 +1,1 @@\n" + answer.text.replace(/\n$/, "").split("\n").map(l => "+" + l).join("\n"), stderr: "" };
+      }
       return { code: 0, stdout: "", stderr: "" };
     },
     async (path: string) => {
+      if (path.endsWith("/.jj/repo")) return null;
       const answer = reads[path]?.shift() ?? { text: "text\n" };
       await answer.wait;
       return answer.text;
@@ -123,7 +133,7 @@ test("Changes follows a space switch while the last repo's preview never finishe
   expect(h.paths()).toEqual(["b.txt"]);
   await h.show("/plain");
   expect(h.paths()).toEqual([]);
-  expect(h.view.error).toBe("Not a git repository");
+  expect(h.view.error).toBe("Not a Jujutsu repository");
 });
 
 test("Changes runs one load at a time in a repo, even when the one it left finishes late", async () => {
@@ -182,7 +192,7 @@ test("Files and Changes use one status and both catch edits during it", async ()
   expect(h.files.marks).toEqual({ "/repo-a/a.txt": "A" });
 });
 
-test("Files lists a file created between its directory listing and the Git scan", async () => {
+test("Files lists a file created between its directory listing and the jj scan", async () => {
   const h = await panel({ "/repo-a": [{ files: ["created.txt"] }] }, {}, true, 0);
   await h.edit("created.txt");
   await h.wait(50);
@@ -206,10 +216,10 @@ test("Changes backs off a slow poll until five scan lengths after it finished", 
   expect(h.asked).toEqual(["/repo-a", "/repo-a"]);
 });
 
-test("Changes doesn't rescan in a loop when git status keeps failing after an edit", async () => {
+test("Changes doesn't rescan in a loop when jj snapshot keeps failing after an edit", async () => {
   const failing = Array.from({ length: 50 }, () => ({ files: [], fail: true }));
   const h = await panel({ "/repo-a": failing });
-  expect(h.view.error).toContain("bad object HEAD");
+  expect(h.view.error).toContain("working-copy commit");
   const before = h.asked.length;
   await h.edit();
   for (let frame = 0; frame < 60; frame++) {

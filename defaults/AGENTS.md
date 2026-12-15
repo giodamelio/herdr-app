@@ -191,7 +191,7 @@ Changes panel per space. The welcome sets which panels are available in
 shared `"workspace.panels"`. `sheet-pane` draws pane headers. There is no
 status row; the agent count sits in the Agents heading (with how many need
 you when agents are grouped by space), and pane headers
-show their folder's git branch.
+show their folder's Jujutsu change ID and bookmarks (the API field is named `branch`).
 
 Under Settings > Look, Pane gaps sets the space between split panes
 (off, 4, 8 or 12), and Sidebar button chooses whether the button folds
@@ -967,15 +967,13 @@ What's about the user, never a look:
   then Restart (or run `app.restart`). The app and `appHome()` stay on Windows.
   Setup can install `hc` in the distro or continue without WSL. Herdr keeps the
   distro running after the window closes and releases it when you switch environments.
-- `worktrees`: `{ "directory": "~/Developer/worktrees" }` sets where the shipped
-  New worktree dialog creates checkouts: `<directory>/<repo>/<branch>` (branch
-  slashes become dashes). Default: `~/.herdr/worktrees`. Use an absolute path or
-  `~` / `~/...`; Windows paths work too. The setting lives in this app's
-  settings.json; the path and `~` refer to the space's machine, including remote
-  spaces. Read when New worktree opens; existing checkouts are not moved, and
-  Open / Remove worktree still use Git's checkout list. No mod clones needed.
-  The app does not read the TUI's config.toml; set its `[worktrees] directory`
-  to the same place if both should create checkouts together.
+- `worktrees`: `{ "directory": "~/Developer/workspaces" }` sets where the shipped
+  New workspace dialog creates Jujutsu workspaces: `<directory>/<repo>/<name>`.
+  Names are made safe for directory paths. Default: `~/.herdr/worktrees`.
+  The compatibility setting name and default destination are retained. Use an
+  absolute path or `~` / `~/...`; Windows paths work too. The path and `~` refer
+  to the space's machine, including remote spaces and WSL. Read on dialog open;
+  existing workspaces are not moved. The app does not read the TUI's config.toml.
 - `terminal_line_height` (default 1, 0.8..2), `terminal_cell_width`
   (default 1, 0.8..2) and `terminal_scroll_speed` (default 1, 0.1..5):
   terminal row height, column width and wheel/trackpad speed, used where the
@@ -1172,17 +1170,33 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   The shipped `spaces`, `agents`, `tabs`, `pane`, `workspace-chrome`,
   and `workspace-status` are available for personal layouts. Other examples
   include `menu`, `prompt`, `confirm`, `help`, `toast`, Terminals'
-  `picker`, `peek`, and `worktree` (git worktrees as spaces: the space menu's and the + menu's New worktree,
-  Open worktree (the repo's checkouts, filtered; one already shown is gone
-  to) and Remove worktree open it as a dialog with props `{space, folder?,
-  action: "new" | "open" | "remove"}` (the repo: folder, else where the
-  space's first terminal is), or with `{branch, tab?, argv?}` to make one at once with
-  that first tab; checkouts go to
-  `<worktrees.directory>/<repo>/<branch>` on the space's machine (default
-  `~/.herdr/worktrees`; see settings.json above); the
-  default sidebar nests worktree spaces under their repo's and shows each
-  space's repo, branch, ahead/behind and uncommitted changes). Shipped mods
-  are Herdr's; duplicate with `mod.clone` before editing.
+  `picker`, `peek`, and `worktree` (the compatibility mod identifier for Jujutsu
+  workspace dialogs). Shipped mods are Herdr's; duplicate with `mod.clone` before editing.
+- Project repository features require `jj` 0.47.1 or newer on the space's
+  machine. Git-only folders remain browsable; the app does not convert them.
+- `worktree` takes `{space, folder?, action: "new" | "open" | "remove" | "revision"}`.
+  Without a space, pass `{folder, machine?}`. New workspace accepts `{name,
+  revision?, tab?, argv?}`; `branch` is a compatibility alias for `name`.
+  The revision defaults to `@`: a workspace starts with a new child of that
+  change. Names, bookmarks, change IDs and revsets can be entered literally.
+  Open workspace selects a shown space or opens the registered path on the
+  same machine. Unknown paths are shown but cannot be opened.
+- Change revision offers New change on revision (`jj new`) and Edit selected
+  change (`jj edit`). A stale workspace has an explicit Update stale workspace
+  action; repository errors remain visible until resolved.
+- Remove workspace closes spaces using it and stops their Herdr terminals and uses `jj workspace remove`.
+  The change is snapshotted and preserved; ignored and untracked files in the
+  removed directory may be deleted. The repository-owning workspace cannot be removed.
+- Both shipped sidebars group linked workspaces by shared repository and show
+  change IDs, local bookmarks and conflicts. Pane and space API `branch` fields
+  retain their names and contain the Jujutsu revision label.
+- Changes shows the diff for `@` against its merged parents. Files uses the same
+  Jujutsu scan for decorations. Commit describes the current change and starts
+  an empty child (`jj commit -m`); there is no staging step. Reads that need live
+  file contents snapshot the working copy; metadata-only reads do not.
+- Jujutsu helpers are local to each mod because imports cannot leave a mod's
+  directory. After changing `mods/worktree/jj.js`, run
+  `bun scripts/sync-jj-modules.ts` in the source checkout to update shipped copies.
 
 ### Terminal link handlers
 
@@ -1254,8 +1268,8 @@ export default class Branches extends View {
   refresh(cx) {
     cx.spawn(async (cx) => {
       for (const p of spaces()) {
-        // on: a space on another machine runs git there.
-        const r = await exec("git", ["branch", "--show-current"], { cwd: p.folder, on: p.machine });
+        // on: a space on another machine runs jj there.
+        const r = await exec("jj", ["--ignore-working-copy", "--no-pager", "--color=never", "log", "--no-graph", "-r", "@", "-T", "change_id.short(8)"], { cwd: p.folder, on: p.machine });
         this.branch[p.id] = r.stdout.trim();
       }
       cx.notify();
@@ -1527,7 +1541,7 @@ including a small herdr-core skill you can install with the user's permission.
 - `hc ls --json`, `hc read t3 --lines 50`, `hc run --json --cwd <dir> --label k=v -- <cmd>`,
   `hc label t3 k=v`, `hc send t3 "text"`, `hc wait t3`. `hc --help` for all.
 - Other machines: `hc machine ls`; `hc run --on <machine> ...` starts a
-  terminal there (`vps/t7`), `hc exec --on <machine> git status` runs one
+  terminal there (`vps/t7`), `hc exec --on <machine> jj status` runs one
   command there and prints exactly its output.
 
 ## Keep in mind

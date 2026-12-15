@@ -40,6 +40,11 @@ The app can help install or update a core it cannot use.
 On Windows, uninstall Herdr from **Settings → Apps → Installed apps**.
 Your settings, mods, and herdr-core are kept (to remove herdr-core too, close your terminals and delete `%LOCALAPPDATA%\Programs\herdr-core`).
 
+Project repository features use Jujutsu (`jj` 0.47.1 or newer), installed on
+whichever machine hosts the terminal. Create, open and remove jj workspaces
+from the space menu; Changes previews the current change and Commit starts its
+next child. Git-only folders remain available for terminals and file browsing.
+
 ## Find your work
 
 A **space** holds work on one machine, usually in one repo. Each space has **tabs**. Split a tab into **panes** to put terminals or mod panels beside each other.

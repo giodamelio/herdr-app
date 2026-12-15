@@ -90,7 +90,7 @@ pub struct Model {
     pub pane_folders: BTreeMap<String, String>,
     pub agents: HashMap<String, Agent>,
     seq: u64,
-    /// Where each terminal works now: its repo (worktrees included) and branch.
+    /// Where each terminal works now: its workspace root and Jujutsu revision label.
     pub folder_info: HashMap<String, FolderInfo>,
 }
 
@@ -668,7 +668,7 @@ pub fn addresses(node: &Node) -> Vec<String> {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FolderInfo {
-    /// The checkout's top folder (a worktree's own), else the folder itself.
+    /// The Jujutsu workspace root, else the folder itself.
     pub top: String,
     pub branch: Option<String>,
 }

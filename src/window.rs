@@ -2212,7 +2212,7 @@ impl AppWindow {
             .iter()
             .enumerate()
             .map(|(i, p)| {
-                // The branch of the terminal the space shows first.
+                // The Jujutsu revision label of the terminal the space shows first.
                 let first = p.active_tab().and_then(|c| c.focused_pane()).and_then(|pane| m.address_of(&pane));
                 let branch = first.and_then(|a| m.folder_info.get(&a)).and_then(|f| f.branch.clone());
                 model::space_json(m, p, i, branch.as_deref(), &home)
@@ -6040,7 +6040,7 @@ struct FolderCheck {
     at: Instant,
     cwd: String,
     busy: bool,
-    /// A repo, or git couldn't say (a machine unreachable): worth a look again.
+    /// A repo, or jj could not answer (a machine unreachable): worth a look again.
     repo: bool,
 }
 
@@ -6068,28 +6068,39 @@ fn recheck(last: Option<&FolderCheck>, cwd: &str, busy: bool, active: bool) -> b
 pub static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The repo a folder is in (a worktree counts as its main checkout's), else the
-/// folder itself, and the branch; and whether it is a repo (or git couldn't say).
+/// folder itself, and a jj change label; and whether it is a repo (or jj could not answer).
 fn folder_info(cwd: &str, home: &str, on: Option<&str>) -> (model::FolderInfo, bool) {
     let none = model::FolderInfo { top: cwd.into(), branch: None };
     if on.is_none() && cwd == home {
         return (none, false);
     }
-    let args = ["-C", cwd, "rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD"].map(str::to_owned);
-    let ran = match on {
-        Some(m) => mods::run_remote(m, "git", &args, None).ok().map(|(code, out, err)| (code == 0, out, err)),
-        None if crate::wsl::active().is_some() => crate::wsl::command("git", None).args(&args).output().ok().map(|o| (o.status.success(), o.stdout, o.stderr)),
-        None => crate::spawn::command("git").args(&args).output().ok().map(|o| (o.status.success(), o.stdout, o.stderr)),
+    let template = r#"json(change_id.short(8)) ++ "\t" ++ json(local_bookmarks.map(|b| b.name()))"#;
+    let args = ["--no-pager", "--color=never", "--ignore-working-copy", "--at-op=@", "--repository", cwd,
+        "log", "--no-graph", "-r", "@", "-T", template].map(str::to_owned);
+    let run = |args: &[String]| match on {
+        Some(m) => mods::run_remote(m, "jj", args, None).ok().map(|(code, out, err)| (code == 0, out, err)),
+        None if crate::wsl::active().is_some() => crate::wsl::command("jj", None).args(args).output().ok().map(|o| (o.status.success(), o.stdout, o.stderr)),
+        None => crate::spawn::command("jj").args(args).output().ok().map(|o| (o.status.success(), o.stdout, o.stderr)),
     };
+    let ran = run(&args);
     let Some((true, out, _)) = ran else {
-        // Only git's own "no" means no repo; a failed run, a repo without commits
-        // or one git won't read are asked again.
-        let no = ran.is_some_and(|(_, _, err)| String::from_utf8_lossy(&err).to_lowercase().contains("not a git repository"));
+        let no = ran.is_some_and(|(_, _, err)| String::from_utf8_lossy(&err).to_lowercase().contains("there is no jj repo"));
         return (none, !no);
     };
-    let out: Vec<String> = String::from_utf8_lossy(&out).lines().map(str::to_owned).collect();
-    let [top, head] = out.as_slice() else { return (none, true) };
-    let branch = (head != "HEAD").then(|| head.clone());
-    (model::FolderInfo { top: top.clone(), branch }, true)
+    let Some(branch) = jj_folder_label(&out) else { return (none, true) };
+    let root_args = ["--no-pager", "--color=never", "--ignore-working-copy", "--at-op=@", "--repository", cwd, "workspace", "root"].map(str::to_owned);
+    let Some((true, root, _)) = run(&root_args) else { return (none, true) };
+    let top = String::from_utf8_lossy(&root).trim_end_matches(['\r', '\n']).to_owned();
+    (model::FolderInfo { top, branch: Some(branch) }, true)
+}
+
+// Keep the public `branch` field for mod compatibility; its value is a jj label.
+fn jj_folder_label(output: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(output).ok()?;
+    let (change, bookmarks) = text.trim_end_matches('\n').split_once('\t')?;
+    let change: String = serde_json::from_str(change).ok()?;
+    let bookmarks: Vec<String> = serde_json::from_str(bookmarks).ok()?;
+    Some(std::iter::once(change).chain(bookmarks).collect::<Vec<_>>().join(" · "))
 }
 
 fn terminal_block<'a>(chrome: &'a Node, focused: Option<&str>) -> Option<&'a Node> {
@@ -6626,6 +6637,13 @@ fn reconcile_core_update_error(dismissed: &mut Option<String>, core: &crate::upd
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn jj_labels_decode_bookmarks_without_losing_escapes() {
+        assert_eq!(super::jj_folder_label(b"\"abcdefgh\"\t[\"topic\",\"quoted\\\"name\"]"), Some("abcdefgh · topic · quoted\"name".into()));
+        assert_eq!(super::jj_folder_label(b"\"abcdefgh\"\t[]"), Some("abcdefgh".into()));
+        assert_eq!(super::jj_folder_label(b"invalid"), None);
+    }
+
     #[test]
     fn wsl_reconnect_wait_shows_status_after_three_failures_and_caps_backoff() {
         use std::time::Duration;
